@@ -54,6 +54,10 @@ if [ "$CLEAN" = 1 ]; then CLEAN_STEP="m clean"; fi
 REMOTE_CMD="
 set -o pipefail
 mkdir -p '$REMOTE_RUN_DIR'
+# The build records its own pid rather than the caller capturing \$!. setsid
+# makes this shell a session leader, so \$\$ is also the process-group id, which
+# is what --kill needs to take down the whole ninja tree.
+echo \$\$ > '$BUILD_PID'
 cd '$REMOTE_AOSP'
 rm -f '$BUILD_RC'
 source build/envsetup.sh
@@ -81,8 +85,13 @@ fi
 
 # setsid detaches from the SSH session's process group; </dev/null keeps it from
 # blocking on stdin once the connection goes away.
-rsh "mkdir -p '$REMOTE_RUN_DIR' && setsid nohup bash -lc $(printf '%q' "$REMOTE_CMD") \
-  > '$BUILD_LOG' 2>&1 < /dev/null & echo \$! > '$BUILD_PID'; sleep 1; cat '$BUILD_PID'"
+# Note the `;` rather than `&&` before setsid: with `&&`, the trailing `&`
+# backgrounds the *whole* `mkdir && setsid` list, so anything after it races the
+# mkdir and the pid file lands in a directory that does not exist yet.
+rsh "mkdir -p '$REMOTE_RUN_DIR'; rm -f '$BUILD_PID' '$BUILD_RC'
+setsid nohup bash -lc $(printf '%q' "$REMOTE_CMD") > '$BUILD_LOG' 2>&1 < /dev/null &
+sleep 2
+cat '$BUILD_PID' 2>/dev/null || echo '(build exited before recording a pid — check build-status.sh)'"
 
 echo
 info "build started detached. It keeps running if this Mac sleeps or drops off Tailscale."

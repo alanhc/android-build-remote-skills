@@ -26,11 +26,23 @@ if [ \"\$avail\" -lt 150 ]; then echo 'NOTE: under 150G free — enough for incr
 
 echo
 echo '--- toolchain ---'
-for t in repo git java python3 make ccache; do
+for t in repo git java python3 make; do
   printf '%-8s : %s\n' \"\$t\" \"\$(command -v \$t || echo MISSING)\"
 done
 printf 'java     : %s\n' \"\$(java -version 2>&1 | head -1)\"
-[ -z \"\${USE_CCACHE:-}\" ] && echo 'NOTE: USE_CCACHE unset — repeat builds will be slower than they need to be'
+# build-remote.sh exports USE_CCACHE/CCACHE_EXEC itself, so what matters here is
+# whether the binary exists — not whether the remote's shell config sets them.
+if [ '$USE_CCACHE' != false ] && [ -x '$CCACHE_EXEC' ]; then
+  # ccache 4.x omits the Hits line entirely when nothing has been cached yet,
+  # so only mention hit rate once there is one to report.
+  size=\$('$CCACHE_EXEC' -s 2>/dev/null | awk -F': *' '/Cache size/{print \$2}')
+  hits=\$('$CCACHE_EXEC' -s 2>/dev/null | awk -F': *' '/Hits:/{print \$2; exit}')
+  printf 'ccache   : enabled, %s%s\n' \"\$size\" \"\$([ -n \"\$hits\" ] && echo \", hits \$hits\" || echo ', cold')\"
+elif [ '$USE_CCACHE' = false ]; then
+  echo 'ccache   : disabled in config.env'
+else
+  echo \"NOTE: ccache not found at '$CCACHE_EXEC' — builds run uncached\"
+fi
 
 echo
 echo '--- tree ---'

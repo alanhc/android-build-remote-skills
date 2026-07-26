@@ -58,6 +58,15 @@ mkdir -p '$REMOTE_RUN_DIR'
 # makes this shell a session leader, so \$\$ is also the process-group id, which
 # is what --kill needs to take down the whole ninja tree.
 echo \$\$ > '$BUILD_PID'
+# Guarded: pointing CC_WRAPPER at a ccache that is not installed breaks every
+# compile, so only opt in when the binary is actually there.
+if [ '$USE_CCACHE' != false ] && [ -x '$CCACHE_EXEC' ]; then
+  export USE_CCACHE='$USE_CCACHE'
+  export CCACHE_EXEC='$CCACHE_EXEC'
+  echo \"ccache: enabled via \$CCACHE_EXEC (\$(\$CCACHE_EXEC -s 2>/dev/null | awk -F': *' '/Cache size/{print \$2}'))\"
+else
+  echo 'ccache: disabled'
+fi
 cd '$REMOTE_AOSP'
 rm -f '$BUILD_RC'
 source build/envsetup.sh

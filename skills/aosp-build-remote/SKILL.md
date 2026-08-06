@@ -118,8 +118,13 @@ partitions). Do not reimplement it here:
 
 ```bash
 adb reboot bootloader
-~/.claude/skills/flash-pixel-aosp/scripts/flash-manual.sh ~/shiba-aosp-images --wipe
+~/.claude/skills/flash-pixel-aosp/scripts/flash-manual.sh ~/shiba-aosp-images
 ```
+
+No `--wipe`: the flash skill preserves `/data` by default, which is what the
+build→flash iteration loop wants. `--wipe` factory-resets the device and is the
+user's call to make, not a default to inherit from a handoff snippet. The flash
+script stops at a confirmation prompt before writing anything either way.
 
 Before flashing, compare the fetched build against what is on the phone
 (`adb shell getprop ro.build.fingerprint`). Identical fingerprints usually mean

@@ -11,37 +11,48 @@
 # either, and those are the real brick risk. The current bootloader is reused.
 #
 # Usage:
-#   flash-manual.sh <PRODUCT_OUT_DIR> [--slot a|b] [--wipe] [--keep-verity] [--yes]
+#   flash-manual.sh <PRODUCT_OUT_DIR> [--codename NAME] [--slot a|b] [--wipe]
+#                   [--keep-verity] [--yes]
 #
 # Defaults: slot = device's current-slot, wipe = off, verity = disabled.
+#   --codename NAME the codename this image set is built for. Flashing aborts if
+#                   the attached device reports a different one. When omitted,
+#                   the expected codename(s) are read from android-info.txt
+#                   ("require board=..."); if that file is absent the identity
+#                   check cannot run and the confirmation prompt says so.
 #   --wipe          also wipe userdata (factory reset). Off by default so you
 #                   can reflash the OS without losing /data during dev iteration.
 #   --keep-verity   do NOT pass --disable-verity/--disable-verification. Only use
 #                   for release-signed builds; userdebug/test-keys builds will
 #                   boot-loop on dm-verity without disabling it.
-#   --yes           skip the confirmation prompt.
+#   --yes           skip the confirmation prompt. Only for a flash you have
+#                   already reviewed — it removes the one human checkpoint in
+#                   this script, so never put it in a copy-paste example.
 #
 # Exit codes: 1 bad args, 2 missing images, 3 no fastboot device, 4 product
-# mismatch guardrail, 6 a flash step failed.
+# mismatch guardrail, 5 bootloader locked, 6 a flash step failed.
 
 set -u
 set -o pipefail
 
+USAGE="usage: flash-manual.sh <PRODUCT_OUT_DIR> [--codename NAME] [--slot a|b] [--wipe] [--keep-verity] [--yes]"
 PRODUCT_OUT="${1:-}"
-[[ -z "$PRODUCT_OUT" ]] && { echo "usage: flash-manual.sh <PRODUCT_OUT_DIR> [--slot a|b] [--wipe] [--keep-verity] [--yes]"; exit 1; }
+[[ -z "$PRODUCT_OUT" ]] && { echo "$USAGE"; exit 1; }
 shift
 
 SLOT=""
+CODENAME=""
 WIPE=0
 DISABLE_VERITY=1
 ASSUME_YES=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --codename) CODENAME="${2:-}"; shift 2;;
     --slot) SLOT="${2:-}"; shift 2;;
     --wipe) WIPE=1; shift;;
     --keep-verity) DISABLE_VERITY=0; shift;;
     --yes) ASSUME_YES=1; shift;;
-    *) echo "unknown arg: $1"; exit 1;;
+    *) echo "unknown arg: $1"; echo "$USAGE"; exit 1;;
   esac
 done
 
@@ -49,6 +60,7 @@ PRODUCT_OUT="$(cd "$PRODUCT_OUT" 2>/dev/null && pwd || true)"
 [[ -z "$PRODUCT_OUT" || ! -d "$PRODUCT_OUT" ]] && { echo "FAIL: product-out dir not found"; exit 2; }
 
 log() { printf '[flash %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+warn() { echo "warn: $*" >&2; }
 die() { echo "FAIL: $*" >&2; exit "${2:-6}"; }
 
 need_fastboot() {
@@ -63,8 +75,55 @@ need_fastboot() {
 command -v fastboot >/dev/null || die "fastboot not on PATH" 1
 need_fastboot
 
+# ── Device identity ──────────────────────────────────────────────────────────
+# Writing one model's images to another is the cheapest way to make a device
+# unbootable, so this is a hard gate rather than a warning. The expected
+# codename comes from --codename, else from android-info.txt's "require board="
+# line (which may list several compatible boards). With neither, the check
+# cannot run — say so plainly instead of implying the device was verified.
 DEV_PRODUCT="$(fastboot getvar product 2>&1 | awk -F': ' '/^product:/ {print $2; exit}')"
-log "device product = ${DEV_PRODUCT:-unknown}"
+[[ -z "$DEV_PRODUCT" ]] && die "could not read 'fastboot getvar product' — is the bootloader running?" 3
+
+EXPECTED="$CODENAME"
+EXPECTED_SRC="--codename"
+if [[ -z "$EXPECTED" && -f "$PRODUCT_OUT/android-info.txt" ]]; then
+  EXPECTED="$(awk -F= '/^require[[:space:]]+board=/ {print $2; exit}' "$PRODUCT_OUT/android-info.txt" | tr -d '[:space:]')"
+  EXPECTED_SRC="android-info.txt"
+fi
+
+if [[ -n "$EXPECTED" ]]; then
+  # android-info.txt may hold a pipe-separated list (e.g. ripcurrent|husky|shiba).
+  if [[ "|$EXPECTED|" == *"|$DEV_PRODUCT|"* ]]; then
+    IDENTITY="verified ($DEV_PRODUCT matches '$EXPECTED' from $EXPECTED_SRC)"
+    log "device identity OK: product=$DEV_PRODUCT expected=$EXPECTED ($EXPECTED_SRC)"
+  else
+    die "device reports product '$DEV_PRODUCT' but these images are for '$EXPECTED' ($EXPECTED_SRC). Refusing to flash a different model." 4
+  fi
+else
+  IDENTITY="UNVERIFIED (no --codename and no android-info.txt)"
+  warn "cannot verify device identity: no --codename given and no android-info.txt in $PRODUCT_OUT"
+fi
+
+# ── Bootloader lock state ────────────────────────────────────────────────────
+# Never auto-unlock: `fastboot flashing unlock` wipes the device and has to be
+# confirmed on the phone by a human. Stop and explain instead.
+UNLOCKED="$(fastboot getvar unlocked 2>&1 | awk -F': ' '/^unlocked:/ {print $2; exit}')"
+log "bootloader unlocked = ${UNLOCKED:-unknown}"
+if [[ "$UNLOCKED" != "yes" ]]; then
+  cat >&2 <<EOF
+
+Bootloader is locked (unlocked=${UNLOCKED:-unknown}); every flash below would fail.
+
+Unlocking is yours to do, not this script's — it ERASES all userdata and has to
+be confirmed on the phone with the volume + power keys:
+
+    fastboot flashing unlock
+
+It also needs OEM unlocking enabled in Settings -> Developer options.
+Re-run this script once the device is unlocked.
+EOF
+  exit 5
+fi
 
 if [[ -z "$SLOT" ]]; then
   SLOT="$(fastboot getvar current-slot 2>&1 | awk -F': ' '/^current-slot:/ {print $2; exit}')"
@@ -77,16 +136,25 @@ VFLAGS=()
 [[ "$DISABLE_VERITY" == "1" ]] && VFLAGS=(--disable-verity --disable-verification)
 
 # ── Confirm ──────────────────────────────────────────────────────────────────
+OTHER_SLOT=$([[ "$SLOT" == "a" ]] && echo b || echo a)
 echo
 echo "About to flash:"
-echo "  product-out : $PRODUCT_OUT"
-echo "  slot        : $SLOT"
-echo "  wipe /data  : $([[ $WIPE == 1 ]] && echo YES || echo no)"
-echo "  verity      : $([[ $DISABLE_VERITY == 1 ]] && echo disabled || echo kept)"
-echo "  bootloader/radio: NOT flashed (reusing current)"
+echo "  product-out      : $PRODUCT_OUT"
+echo "  device           : $DEV_PRODUCT"
+echo "  identity         : $IDENTITY"
+echo "  bootloader       : unlocked"
+echo "  slot             : $SLOT  (slot $OTHER_SLOT is left untouched)"
+echo "  wipe /data       : $([[ $WIPE == 1 ]] && echo 'YES — factory reset, userdata is erased' || echo 'no — /data preserved')"
+echo "  verity           : $([[ $DISABLE_VERITY == 1 ]] && echo 'disabled (userdebug/test-keys)' || echo kept)"
+echo "  bootloader/radio : NOT flashed (reusing current)"
+echo "  recovery         : bootloader/radio and slot $OTHER_SLOT are not written;"
+echo "                     if this build fails to boot, re-flash or try"
+echo "                     'fastboot set_active $OTHER_SLOT' from the bootloader."
 if [[ "$ASSUME_YES" != "1" ]]; then
   read -r -p "Proceed? [y/N] " ans
   [[ "$ans" == "y" || "$ans" == "Y" ]] || { echo "aborted"; exit 0; }
+else
+  log "--yes given: proceeding without the human confirmation prompt"
 fi
 
 cd "$PRODUCT_OUT"

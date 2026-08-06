@@ -67,7 +67,7 @@ scripts/build-status.sh --follow     # stream the log
 scripts/fetch-images.sh              # rsync ~3.5G of flashable images back
 
 adb reboot bootloader
-../flash-pixel-aosp/scripts/flash-manual.sh ~/shiba-aosp-images --wipe
+../flash-pixel-aosp/scripts/flash-manual.sh ~/shiba-aosp-images   # keeps /data
 ```
 
 ## Two things worth knowing

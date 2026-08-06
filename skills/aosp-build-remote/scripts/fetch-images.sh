@@ -79,4 +79,5 @@ echo
 info "next: flashing is USB-only and must run from this Mac."
 echo "  the flash-pixel-aosp skill handles it:"
 echo "    adb reboot bootloader"
-echo "    ~/.claude/skills/flash-pixel-aosp/scripts/flash-manual.sh $LOCAL_IMAGE_DIR --wipe"
+echo "    ~/.claude/skills/flash-pixel-aosp/scripts/flash-manual.sh $LOCAL_IMAGE_DIR"
+echo "  (keeps /data; add --wipe only if you mean to factory-reset the device)"

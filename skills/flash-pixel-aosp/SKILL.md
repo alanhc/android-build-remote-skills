@@ -48,9 +48,10 @@ Two traps to avoid:
 ## Prerequisites
 
 - `fastboot` and `adb` installed (`brew install android-platform-tools` on macOS).
-- Bootloader **unlocked** (`fastboot getvar unlocked` → `yes`). If locked, the
-  user must run `fastboot flashing unlock` by hand and confirm on the phone —
-  it erases the device. Never auto-unlock.
+- Bootloader **unlocked** (`fastboot getvar unlocked` → `yes`). `flash-manual.sh`
+  checks this and exits 5 if it is locked. If locked, the user must run
+  `fastboot flashing unlock` by hand and confirm on the phone — it erases the
+  device. Never auto-unlock.
 - A **product-out directory** of raw images: `boot.img`, `init_boot.img`,
   `dtbo.img`, `vendor_boot.img`, `vbmeta*.img`, `super_empty.img`,
   `system.img`, `vendor.img`, `product.img`, etc. Factory zips and
@@ -81,14 +82,35 @@ partitions with explicit slots, vbmeta with verity disabled, reboot to
 fastbootd, super + logical partitions, optional wipe, reboot.
 
 ```bash
-scripts/flash-manual.sh <PRODUCT_OUT_DIR> --wipe --yes
-# e.g. scripts/flash-manual.sh ~/shiba-aosp-images --wipe --yes
+scripts/flash-manual.sh <PRODUCT_OUT_DIR>
+# e.g. scripts/flash-manual.sh ~/shiba-aosp-images
 ```
 
-Flags: `--slot a|b` (default = current-slot), `--wipe` (factory-reset /data;
-omit to keep data during dev iteration), `--keep-verity` (only for
-release-signed builds), `--yes` (skip prompt). Read the script header for
-details.
+That is the whole command for normal use. It keeps `/data`, targets the
+device's current slot, and stops at a confirmation prompt showing exactly what
+it is about to do. Add flags only when you mean them.
+
+Before writing anything the script gates on two things and refuses to continue
+if either fails:
+
+- **Device identity** — `fastboot getvar product` must match `--codename`, or
+  the `require board=` line in the product-out's `android-info.txt`. Mismatch
+  exits 4 rather than writing one model's images to another. With neither
+  source available the check can't run, and the confirmation prompt reports
+  `identity: UNVERIFIED` instead of implying it passed.
+- **Bootloader unlocked** — `fastboot getvar unlocked` must be `yes`; otherwise
+  it exits 5 and prints the `fastboot flashing unlock` instructions. It never
+  unlocks for you: unlocking erases the device and has to be confirmed on the
+  phone by a human.
+
+Flags: `--codename NAME` (assert the expected model), `--slot a|b` (default =
+current-slot), `--wipe` (factory-reset `/data` — **destructive**, off by
+default), `--keep-verity` (only for release-signed builds), `--yes` (skip the
+prompt). Read the script header for details.
+
+`--yes` removes the only human checkpoint in the flash path, so keep it out of
+examples and shared runbooks — reach for it only in a loop you have already
+reviewed once by hand.
 
 ### 3. Flash (the manual way): if you need to do it by hand
 
